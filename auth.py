@@ -392,3 +392,76 @@ def logout(
         "success": True,
         "message": "You have been logged out.",
     }
+
+
+
+
+# ============================================================
+# TEMPORARY ADMIN PASSWORD RESET
+# REMOVE THIS ENDPOINT AFTER RESETTING YOUR PASSWORD
+# ============================================================
+
+import hmac
+
+
+class TemporaryPasswordResetRequest(BaseModel):
+    email: str
+    new_password: str = Field(min_length=12, max_length=128)
+    reset_key: str
+
+
+@router.post("/temporary-password-reset")
+def temporary_password_reset(
+    payload: TemporaryPasswordResetRequest,
+):
+    configured_key = os.getenv("SOCIALPILOT_PASSWORD_RESET_KEY")
+
+    if not configured_key:
+        raise HTTPException(
+            status_code=status.HTTP_404_FORBIDDEN,
+            detail="Password reset is not enabled.",
+        )
+
+    if not hmac.compare_digest(
+        payload.reset_key,
+        configured_key,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid reset authorization.",
+        )
+
+    email = normalize_email(payload.email)
+
+    new_hash = password_hash.hash(payload.new_password)
+
+    with get_db() as db:
+        user = db.execute(
+            _q("SELECT id FROM users WHERE email = ?"),
+            (email,),
+        ).fetchone()
+
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No account found with that email.",
+            )
+
+        db.execute(
+            _q("""
+                UPDATE users
+                SET password_hash = ?
+                WHERE id = ?
+            """),
+            (new_hash, user["id"]),
+        )
+
+        db.execute(
+            _q("DELETE FROM sessions WHERE user_id = ?"),
+            (user["id"],),
+        )
+
+    return {
+        "success": True,
+        "message": "Password reset successfully. You can now log in.",
+    }
