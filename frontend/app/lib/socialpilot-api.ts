@@ -91,7 +91,8 @@ async function parseApiResponse<T>(
 export async function registerSocialPilotUser(
   name: string,
   email: string,
-  password: string
+  password: string,
+  signupKey: string
 ): Promise<AuthResponse> {
   const response = await fetch(
     `${API_BASE}/api/auth/register`,
@@ -105,6 +106,7 @@ export async function registerSocialPilotUser(
         name,
         email,
         password,
+        signup_key: signupKey,
       }),
     }
   );

@@ -195,6 +195,16 @@ export default function LoginPage() {
               </button>
             </form>
 
+            <p className="mt-6 text-center text-sm text-blue-100/75">
+              Need an account?{" "}
+              <Link
+                href="/signup"
+                className="font-bold text-[#60A5FA] transition hover:text-white"
+              >
+                Private signup
+              </Link>
+            </p>
+
             <p className="mt-8 text-center text-[11px] text-blue-100/65">
               © 2026 SocialPilot. All rights reserved.
             </p>

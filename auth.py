@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -160,7 +161,8 @@ initialize_database()
 class RegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     email: str
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
+    signup_key: str = Field(min_length=1, max_length=256)
 
 
 class LoginRequest(BaseModel):
@@ -288,18 +290,87 @@ def get_current_user(
 
 
 # ============================================================
-# REGISTRATION — PERMANENTLY DISABLED
-# ============================================================
+# REGISTRATION ? PRIVATE SIGNUP
 
 @router.post("/register")
-def register():
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Registration is currently closed. Please log in with your existing account.",
-    )
+def register(
+    payload: RegisterRequest,
+    response: Response,
+):
+    configured_key = os.getenv("SOCIALPILOT_SIGNUP_KEY")
+
+    if not configured_key:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Private registration is not configured.",
+        )
+
+    if not hmac.compare_digest(payload.signup_key, configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid private signup key.",
+        )
+
+    name = validate_name(payload.name)
+    email = normalize_email(payload.email)
+
+    now = datetime.now(timezone.utc).isoformat()
+    hashed_password = password_hash.hash(payload.password)
+
+    with get_db() as db:
+        existing_user = db.execute(
+            _q("SELECT id FROM users WHERE email = ?"),
+            (email,),
+        ).fetchone()
+
+        if existing_user is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists.",
+            )
+
+        if USE_POSTGRES:
+            user = db.execute(
+                """
+                INSERT INTO users (name, email, password_hash, created_at)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, name, email, created_at
+                """,
+                (name, email, hashed_password, now),
+            ).fetchone()
+        else:
+            cursor = db.execute(
+                """
+                INSERT INTO users (name, email, password_hash, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (name, email, hashed_password, now),
+            )
+
+            user = db.execute(
+                """
+                SELECT id, name, email, created_at
+                FROM users
+                WHERE id = ?
+                """,
+                (cursor.lastrowid,),
+            ).fetchone()
+
+        user = dict(user)
+
+    token = create_session(user["id"])
+    set_session_cookie(response, token)
+
+    return {
+        "success": True,
+        "message": "Your private account was created successfully.",
+        "user": user,
+    }
 
 
 # ============================================================
+
+
 # LOGIN
 # ============================================================
 
@@ -397,71 +468,3 @@ def logout(
 
 
 # ============================================================
-# TEMPORARY ADMIN PASSWORD RESET
-# REMOVE THIS ENDPOINT AFTER RESETTING YOUR PASSWORD
-# ============================================================
-
-import hmac
-
-
-class TemporaryPasswordResetRequest(BaseModel):
-    email: str
-    new_password: str = Field(min_length=12, max_length=128)
-    reset_key: str
-
-
-@router.post("/temporary-password-reset")
-def temporary_password_reset(
-    payload: TemporaryPasswordResetRequest,
-):
-    configured_key = os.getenv("SOCIALPILOT_PASSWORD_RESET_KEY")
-
-    if not configured_key:
-        raise HTTPException(
-            status_code=status.HTTP_404_FORBIDDEN,
-            detail="Password reset is not enabled.",
-        )
-
-    if not hmac.compare_digest(
-        payload.reset_key,
-        configured_key,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid reset authorization.",
-        )
-
-    email = normalize_email(payload.email)
-
-    new_hash = password_hash.hash(payload.new_password)
-
-    with get_db() as db:
-        user = db.execute(
-            _q("SELECT id FROM users WHERE email = ?"),
-            (email,),
-        ).fetchone()
-
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No account found with that email.",
-            )
-
-        db.execute(
-            _q("""
-                UPDATE users
-                SET password_hash = ?
-                WHERE id = ?
-            """),
-            (new_hash, user["id"]),
-        )
-
-        db.execute(
-            _q("DELETE FROM sessions WHERE user_id = ?"),
-            (user["id"],),
-        )
-
-    return {
-        "success": True,
-        "message": "Password reset successfully. You can now log in.",
-    }
